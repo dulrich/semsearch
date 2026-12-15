@@ -27,7 +27,7 @@ fn wrong_length_embedding_blob_is_corrupt() {
 
 use common::{TempDir, chunk, open, sources};
 use rusqlite::Connection;
-use semsearch::{Error, Index, IndexOptions, Query, SCHEMA_VERSION};
+use semsearch::{Error, Index, IndexOptions, Query, SCHEMA_VERSION, Space};
 
 #[test]
 fn fresh_open_builds_and_reopen_keeps() {
@@ -218,4 +218,100 @@ fn caller_meta_roundtrip() {
     assert_eq!(idx.get_meta("import").unwrap().as_deref(), Some("v2"));
     idx.set_meta("import", None).unwrap();
     assert_eq!(idx.get_meta("import").unwrap(), None);
+}
+
+fn unit(v: [f32; 4]) -> Vec<f32> {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    v.iter().map(|x| x / n).collect()
+}
+
+fn close(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+}
+
+#[test]
+fn stored_embeddings_round_trip_skips_unembedded_in_ordinal_order() {
+    let dir = TempDir::new();
+    let mut idx = open(&dir);
+    let space = Space::new("m", 4);
+    let chunks = [
+        chunk("c0", "A", "", "alpha").with_embedding(vec![3.0, 4.0, 0.0, 0.0]),
+        chunk("c1", "A", "", "beta"),
+        chunk("c2", "A", "", "gamma").with_embedding(vec![0.0, 0.0, 2.0, 0.0]),
+    ];
+    idx.upsert_source_in(&space, "a.md", "h", &chunks).unwrap();
+    let got = idx.stored_embeddings("a.md").unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        (got[0].chunk_id.as_str(), got[0].text.as_str()),
+        ("c0", "alpha")
+    );
+    assert_eq!(
+        (got[1].chunk_id.as_str(), got[1].text.as_str()),
+        ("c2", "gamma")
+    );
+    assert!(close(&got[0].embedding, &unit([3.0, 4.0, 0.0, 0.0])));
+    assert!(close(&got[1].embedding, &unit([0.0, 0.0, 2.0, 0.0])));
+    drop(idx);
+    let ro = Index::open_read_only(dir.db(), &IndexOptions::default()).unwrap();
+    assert_eq!(ro.stored_embeddings("a.md").unwrap().len(), 2);
+}
+
+#[test]
+fn stored_embeddings_reuse_on_reupsert() {
+    let dir = TempDir::new();
+    let mut idx = open(&dir);
+    let space = Space::new("m", 4);
+    let chunks = [
+        chunk("c0", "A", "", "alpha").with_embedding(vec![1.0, 0.0, 0.0, 0.0]),
+        chunk("c1", "A", "", "beta").with_embedding(vec![0.0, 1.0, 0.0, 0.0]),
+        chunk("c2", "A", "", "gamma"),
+    ];
+    idx.upsert_source_in(&space, "a.md", "h1", &chunks).unwrap();
+    let stored = idx.stored_embeddings("a.md").unwrap();
+    // c0 unchanged (reuse), c1 text changed (no vector), c2 unchanged and never embedded.
+    let texts = [("c0", "alpha"), ("c1", "beta changed"), ("c2", "gamma")];
+    let next: Vec<_> = texts
+        .iter()
+        .map(|(id, text)| {
+            let c = chunk(id, "A", "", text);
+            match stored.iter().find(|s| s.chunk_id == *id && s.text == *text) {
+                Some(s) => c.with_embedding(s.embedding.clone()),
+                None => c,
+            }
+        })
+        .collect();
+    idx.upsert_source_in(&space, "a.md", "h2", &next).unwrap();
+    assert_eq!(idx.embedded_count(), 1);
+    let got = idx.stored_embeddings("a.md").unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].chunk_id, "c0");
+    assert!(close(&got[0].embedding, &[1.0, 0.0, 0.0, 0.0]));
+    assert_eq!(
+        sources(&idx.search(&Query::new("changed")).unwrap()),
+        ["a.md"]
+    );
+}
+
+#[test]
+fn stored_embeddings_unknown_source_is_empty() {
+    let dir = TempDir::new();
+    let mut idx = open(&dir);
+    assert!(idx.stored_embeddings("nope.md").unwrap().is_empty());
+    idx.upsert_source("a.md", "h", &[chunk("c0", "A", "", "alpha")])
+        .unwrap();
+    assert!(idx.stored_embeddings("nope.md").unwrap().is_empty());
+    assert!(idx.stored_embeddings("a.md").unwrap().is_empty());
+}
+
+#[test]
+fn stored_embeddings_empty_after_reset_space() {
+    let dir = TempDir::new();
+    let mut idx = open(&dir);
+    let c = chunk("c0", "A", "", "alpha").with_embedding(vec![1.0, 0.0, 0.0, 0.0]);
+    idx.upsert_source_in(&Space::new("m", 4), "a.md", "h", &[c])
+        .unwrap();
+    assert_eq!(idx.stored_embeddings("a.md").unwrap().len(), 1);
+    idx.reset_space().unwrap();
+    assert!(idx.stored_embeddings("a.md").unwrap().is_empty());
 }

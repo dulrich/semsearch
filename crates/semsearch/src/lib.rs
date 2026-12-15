@@ -19,5 +19,5 @@ mod vector;
 
 pub use error::{Error, Result};
 pub use search::{Hit, LegRanks, Query};
-pub use store::{Chunk, Index, IndexOptions, SCHEMA_VERSION, SourceState};
+pub use store::{Chunk, Index, IndexOptions, SCHEMA_VERSION, SourceState, StoredEmbedding};
 pub use vector::{Space, VECTOR_POOL};

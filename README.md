@@ -9,6 +9,7 @@ let mut index = Index::open("search.db", &IndexOptions::default())?;
 if index.rebuilt() { /* schema changed: re-feed every source */ }
 index.upsert_source("notes/a.md", "hash-1", &[Chunk::new("c0", "Title", "Heading", "body text")])?;
 for state in index.source_states()? { /* reconcile on state.content_hash */ }
+let kept = index.stored_embeddings("notes/a.md")?; // reuse unchanged chunks' vectors on re-upsert
 let hits = index.search(&Query::new("body text"))?;
 index.delete_source("notes/a.md")?;
 let ro = Index::open_read_only("search.db", &IndexOptions::default())?; // never writes

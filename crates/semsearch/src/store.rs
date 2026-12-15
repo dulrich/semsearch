@@ -112,6 +112,15 @@ pub struct SourceState {
     pub embedded_chunks: u64,
 }
 
+/// A stored chunk embedding, as returned by [`Index::stored_embeddings`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredEmbedding {
+    pub chunk_id: String,
+    pub text: String,
+    /// Normalized, in the index's recorded [`Space`].
+    pub embedding: Vec<f32>,
+}
+
 /// One search index over one SQLite file.
 ///
 /// The in-memory mirrors (rowid -> source map, sign codes) are a snapshot taken at open plus
@@ -563,6 +572,28 @@ impl Index {
                 content_hash: r.get(1)?,
                 chunks: r.get::<_, i64>(2)?.unsigned_abs(),
                 embedded_chunks: r.get::<_, i64>(3)?.unsigned_abs(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The stored embeddings of `source`'s chunks, one per chunk that has a vector, ordered by
+    /// chunk ordinal. Unknown sources, and indexes with no vectors, give an empty list.
+    ///
+    /// The vectors are normalized and in the recorded [`Index::space`]. A caller reuses one for
+    /// an unchanged chunk by passing it back through [`Chunk::with_embedding`] to
+    /// [`Index::upsert_source_in`] in the same space (normalization is idempotent). The caller
+    /// alone decides what "unchanged" means (chunk id and the exact text it embedded).
+    pub fn stored_embeddings(&self, source: &str) -> Result<Vec<StoredEmbedding>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.chunk_id, c.text, v.embedding FROM chunks c \
+             JOIN vectors v ON v.id = c.id WHERE c.source = ?1 ORDER BY c.ordinal",
+        )?;
+        let rows = stmt.query_map([source], |r| {
+            Ok(StoredEmbedding {
+                chunk_id: r.get(0)?,
+                text: r.get(1)?,
+                embedding: crate::vector::from_blob(&r.get::<_, Vec<u8>>(2)?),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

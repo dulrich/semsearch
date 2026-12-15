@@ -2,6 +2,12 @@
 
 All notable changes to `semsearch`. Release rule: the `publish` skill's `## Releases` section; local specifics in `AGENTS.md` "Versioning".
 
+## 0.3.2 — 2026-12-15
+
+### Added
+
+- `Index::stored_embeddings(source)` and `StoredEmbedding { chunk_id, text, embedding }`: a read-only listing of a source's stored normalized vectors in chunk order, so a caller can reuse an unchanged chunk's vector on re-upsert (via `Chunk::with_embedding` and `upsert_source_in`) without re-embedding it. No schema or behavior change.
+
 ## 0.3.1 — 2026-11-11
 
 ### Changed
